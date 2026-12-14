@@ -1,7 +1,8 @@
 import { getProduct, isPriceFresh } from "../catalogue";
 import type { Product } from "../catalogue/types";
-import { BUSINESS } from "../config";
-import { MockFinanceProvider, type FinanceProvider, type FinanceResult } from "../finance";
+import { BUSINESS } from "@/config/business";
+import { LENDER } from "@/config/lender";
+import { MockFinanceProvider, quote, type FinanceProvider, type FinanceResult, type Quote } from "../finance";
 import { assertLedgerInvariants, buildSaleEntries, computeEconomics, type LedgerEntry, type UnitEconomics } from "../ledger";
 import { applyBps, type Pence } from "../money";
 import { customerPrice, CUSTOMER_FEES } from "../pricing/customerPrice";
@@ -42,6 +43,9 @@ export function canTransition(from: OrderStatus, to: OrderStatus): boolean {
 export interface CheckoutInput {
   lines: { sku: string; quantity: number }[];
   paymentMethod: "finance" | "card";
+  /** Finance only: deposit as % of total, and term. Defaults from lender settings. */
+  depositPct?: number;
+  termMonths?: number;
   customer: { firstName: string; lastName: string; email: string; postcode: string; address: string };
 }
 
@@ -63,6 +67,8 @@ export interface Order {
   total: Pence;
   customerFees: Pence;
   finance?: FinanceResult;
+  /** Illustrative quote shown to the customer (finance orders). */
+  quote?: Quote;
   purchaseOrder?: PurchaseOrder;
   /** Internal only: never shown to the customer. */
   ledger?: LedgerEntry[];
@@ -126,29 +132,45 @@ export async function checkout(
     customerFees: CUSTOMER_FEES,
   };
 
-  let fee: Pence;
+  let deposit: Pence;
+  let financeFee: Pence = 0;
   if (input.paymentMethod === "finance") {
-    advance(order, "awaiting_finance");
-    order.finance = await finance.apply({
-      orderId: id,
-      amount: total,
-      applicant: { firstName: input.customer.firstName, lastName: input.customer.lastName, email: input.customer.email, postcode: input.customer.postcode },
-    });
-    if (order.finance.decision === "declined") {
-      advance(order, "finance_declined");
-      return order;
+    const depositPct = input.depositPct ?? LENDER.defaultDepositPct;
+    const termMonths = input.termMonths ?? LENDER.defaultTermMonths;
+    if (depositPct < LENDER.depositMinPct || depositPct > LENDER.depositMaxPct || depositPct % LENDER.depositStepPct !== 0) {
+      throw new CheckoutError("Choose a deposit from the options shown.");
     }
-    if (order.finance.decision === "referred") {
-      advance(order, "finance_referred");
-      return order;
+    if (!(LENDER.termsMonths as readonly number[]).includes(termMonths)) throw new CheckoutError("Choose a term from the options shown.");
+    order.quote = quote({ price: total, depositPct, termMonths });
+    if (!order.quote.withinLimits) throw new CheckoutError("This amount is outside what our lending partner can offer. Try a different deposit.");
+    deposit = order.quote.deposit;
+    const credit = total - deposit;
+
+    advance(order, "awaiting_finance");
+    if (credit > 0) {
+      order.finance = await finance.apply({
+        orderId: id,
+        amount: credit,
+        termMonths,
+        applicant: { firstName: input.customer.firstName, lastName: input.customer.lastName, email: input.customer.email, postcode: input.customer.postcode },
+      });
+      if (order.finance.decision === "declined") {
+        advance(order, "finance_declined");
+        return order;
+      }
+      if (order.finance.decision === "referred") {
+        advance(order, "finance_referred");
+        return order;
+      }
+      financeFee = (await finance.settle(order.finance.applicationId, credit)).merchantFee;
     }
     advance(order, "approved");
-    fee = (await finance.settle(order.finance.applicationId, total)).merchantFee;
   } else {
     // Demo only: no card is charged.
+    deposit = total;
     advance(order, "approved");
-    fee = applyBps(total, BUSINESS.cardFeeBps);
   }
+  const cardFee = applyBps(deposit, BUSINESS.cardFeeBps);
 
   order.purchaseOrder = await supplier.placeOrder({ orderId: id, lines: resolved, deliverTo: input.customer.address });
   advance(order, "ordered_from_supplier");
@@ -156,7 +178,7 @@ export async function checkout(
   advance(order, "settled");
 
   const supplierTotal = resolved.reduce((s, r) => s + supplierCost(r.product) * r.quantity, 0);
-  order.ledger = buildSaleEntries({ customerTotal: total, supplierTotal, paymentMethod: input.paymentMethod, fee });
+  order.ledger = buildSaleEntries({ customerTotal: total, supplierTotal, deposit, financeFee, cardFee });
   assertLedgerInvariants(order.ledger, listPriceTotal);
   order.economics = computeEconomics(order.ledger);
   return order;

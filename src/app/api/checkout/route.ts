@@ -19,9 +19,17 @@ export async function POST(request: Request) {
   const lines = Array.isArray(body.lines) ? body.lines.map((l) => ({ sku: String(l.sku), quantity: Number(l.quantity) })) : [];
 
   try {
-    // Prices are always taken from the catalogue on the server; any price sent by the browser is ignored.
-    const order = await checkout({ lines, paymentMethod: body.paymentMethod, customer: c });
-    return NextResponse.json({ order });
+    // Prices always come from the catalogue on the server; anything the browser sends is ignored.
+    const order = await checkout({
+      lines,
+      paymentMethod: body.paymentMethod,
+      depositPct: body.depositPct === undefined ? undefined : Number(body.depositPct),
+      termMonths: body.termMonths === undefined ? undefined : Number(body.termMonths),
+      customer: c,
+    });
+    // Internal economics never leave the server.
+    const { ledger: _ledger, economics: _economics, purchaseOrder: _po, ...publicOrder } = order;
+    return NextResponse.json({ order: publicOrder });
   } catch (err) {
     if (err instanceof CheckoutError) return NextResponse.json({ error: err.message }, { status: 422 });
     console.error(err);

@@ -1,8 +1,8 @@
 # Mr. Nice
 
-UK e-commerce for household appliances and consumer electronics, sold at the supplier's list price with zero markup, zero fees and zero-commission finance. Mr. Nice's margin comes only from a trade discount off the list price.
+UK e-commerce for everyday household appliances, sold at the supplier's list price with zero markup, zero fees and zero-commission finance for customers with bad or limited credit. Mr. Nice's only margin is a 10% trade discount off the list price.
 
-This is an **MVP scaffold**. Products, prices, the lender and the supplier are all mocks. Nothing is ordered, charged or credit-checked.
+This is a **demo**. Products, prices, the lender, the soft search and the supplier are all mocks. Nothing is ordered, charged or credit-checked.
 
 ## Run it
 
@@ -13,37 +13,38 @@ npm test         # business-rule tests
 npm run build
 ```
 
-Deploys to Vercel with no configuration.
+## Switches to flip when contracts are signed
+
+| What | Where | Default |
+| --- | --- | --- |
+| Supplier name and branding ("Currys price" instead of "high-street price") | `NEXT_PUBLIC_SUPPLIER_BRANDING=on` env var, copy in `src/config/brand.ts`. Redeploy after changing. | Off |
+| Lender: name, representative APR, APR bands, terms, deposit range, credit limits, MDR, FCA wording, illustrative banners | `src/config/lender.ts` (MDR also via `FINANCE_MERCHANT_FEE_BPS`) | 39.9% APR, 12–48 months, 0–50% deposit in 5% steps, 3% MDR, `illustrative: true` |
+| Card fee | `CARD_FEE_BPS` env var | 150 (1.5%) |
+| Admin password | `ADMIN_PASSWORD` env var. If unset, `/admin` returns 404. | Unset |
+| Product images | `imageUrl` per SKU in the catalogue feed. Without one, a neutral illustration is shown. | Illustrations |
+| Catalogue and prices | `src/lib/catalogue/mockFeed.ts` → replace with a sanctioned supplier feed. Do not scrape retailer sites. | Invented demo products |
 
 ## Business rules in code
 
-| Rule | Where it lives |
+| Rule | Where |
 | --- | --- |
 | Customer always pays the list price, no fees | `src/lib/pricing/customerPrice.ts` (the only function that sets a customer price) |
 | Supplier cost = list − 10% | `src/lib/supplier` |
-| Lender settlement is cash, not revenue; its fee is our cost | `src/lib/ledger` (`assertLedgerInvariants` runs on every order) |
-| Stock is only bought after payment is approved | `src/lib/orders` (state machine `TRANSITIONS`) |
-| Products with a stale price can't be bought (24 h) | `src/lib/catalogue` (`isPriceFresh`) |
-| Prices from the browser are ignored | `src/app/api/checkout/route.ts` re-prices on the server |
-
-All money is integer pence. Rates are basis points in `src/lib/config.ts`.
+| Deposit + credit = list price; lender MDR and card fees are our costs; settlement is never revenue | `src/lib/ledger` (`assertLedgerInvariants` runs on every order) |
+| Finance figures (monthly, total payable, APR, interest rate) from one engine | `src/lib/finance/quote.ts` |
+| Soft-search eligibility is the lender's job; mock only | `src/lib/finance/eligibility.ts` |
+| Stock is only bought after payment is approved | `src/lib/orders` (`TRANSITIONS`) |
+| Prices older than 24 h can't be bought; every price shows when and how it was checked | `src/lib/catalogue` |
+| Product cards never show monthly figures (FCA); representative examples live in the estimator | `src/components/ProductCard.tsx`, `FinanceEstimator.tsx` |
+| Internal economics never sent to the browser | `src/app/api/checkout/route.ts` |
+| `/admin` behind HTTP Basic Auth | `src/proxy.ts` |
 
 ## Pages
 
-- `/`: catalogue with category filter
-- `/product/[sku]`: product page
-- `/basket`, `/checkout`: demo checkout with finance or card. Last name `Decline` or `Refer` shows the other finance outcomes.
-- `/how-it-works`: customer-facing pricing explanation
-- `/admin/economics`: unit economics calculator (VAT, lender fee, returns, break-even fee)
+`/`, `/shop` (keyboard-accessible filters), `/product/[sku]` (finance estimator), `/check-eligibility` (3-step soft search), `/basket`, `/checkout` (delivery → plan → review with hard-search warning → result), `/how-we-make-money`, `/finance-explained`, `/delivery-and-returns`, `/about/regulatory`, `/admin` (economics model with MDR, delivery, returns and CAC; price-verification log).
 
-## Placeholders to replace
+Demo tip: the last name `Decline` or `Refer` shows the other finance outcomes.
 
-| Placeholder | Replace with |
-| --- | --- |
-| `catalogue/mockFeed.ts` (invented brands and prices) | A sanctioned supplier price feed, synced by Vercel Cron into Postgres. Do not scrape retailer websites. |
-| `MockFinanceProvider` | The finance partner's API or hosted application and its webhooks |
-| `MockSupplier` | Supplier ordering (email or API) and delivery tracking |
-| `FINANCE_MERCHANT_FEE_BPS` (default 300), `CARD_FEE_BPS` (default 150) | The real rate cards, set as environment variables |
-| Order economics returned to the browser on checkout | Admin-only storage and views; the demo shows it for transparency |
+## Design
 
-The supplier's name and branding are intentionally not used anywhere until written consent is in place.
+Tokens in `src/app/globals.css`: paper `#FAF8F5`, ink `#1C2230`, forest `#1F5C4A`, clay `#A64B26`, harbour focus ring `#2B5C8A`. Fraunces headings, Inter body. All text pairs meet WCAG 2.1 AA.

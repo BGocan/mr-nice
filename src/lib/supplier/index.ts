@@ -1,4 +1,4 @@
-import { BUSINESS } from "../config";
+import { BUSINESS } from "@/config/business";
 import { applyBps, type Pence } from "../money";
 import type { Product } from "../catalogue/types";
 
